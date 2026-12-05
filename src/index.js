@@ -16,6 +16,19 @@ app.use(cors({
     credentials: true,
 }));
 app.use(express.json());
+function validateAgeRequirement(value) {
+    if (value == null)
+        return undefined;
+    if (typeof value !== "object")
+        return null;
+    const { minAge, maxAge } = value;
+    const minimum = Number(minAge);
+    const maximum = Number(maxAge);
+    if (!Number.isInteger(minimum) || !Number.isInteger(maximum) || minimum <= 0 || maximum <= 0 || minimum > maximum) {
+        return null;
+    }
+    return { minAge: minimum, maxAge: maximum };
+}
 // ---- Products ----
 app.get("/api/products", async (req, res) => {
     try {
@@ -208,9 +221,14 @@ app.get("/api/careers/:id", async (req, res) => {
 });
 app.post("/api/careers", requireAuth, requireAdmin, async (req, res) => {
     try {
-        const { title, department, location, type, description, requirements } = req.body;
+        const { title, department, location, type, description, requirements, ageRequirement } = req.body;
         if (!title || !department || !location || !type || !description || !requirements) {
             res.status(400).json({ error: "Missing required fields" });
+            return;
+        }
+        const normalizedAgeRequirement = validateAgeRequirement(ageRequirement);
+        if (normalizedAgeRequirement === null && ageRequirement != null) {
+            res.status(400).json({ error: "Age requirement must include positive whole-number minimum and maximum ages, with minimum age no greater than maximum age." });
             return;
         }
         // @ts-ignore
@@ -222,6 +240,7 @@ app.post("/api/careers", requireAuth, requireAdmin, async (req, res) => {
             type,
             description,
             requirements,
+            ...(normalizedAgeRequirement ? { ageRequirement: normalizedAgeRequirement } : {}),
             status: "open",
             postedBy: userId,
             createdAt: new Date(),
@@ -243,8 +262,22 @@ app.put("/api/careers/:id", requireAuth, requireAdmin, async (req, res) => {
         }
         const updateData = { ...req.body };
         delete updateData._id;
+        let removeAgeRequirement = false;
+        if ("ageRequirement" in updateData) {
+            const normalizedAgeRequirement = validateAgeRequirement(updateData.ageRequirement);
+            if (normalizedAgeRequirement === null && updateData.ageRequirement != null) {
+                res.status(400).json({ error: "Age requirement must include positive whole-number minimum and maximum ages, with minimum age no greater than maximum age." });
+                return;
+            }
+            if (normalizedAgeRequirement)
+                updateData.ageRequirement = normalizedAgeRequirement;
+            else {
+                delete updateData.ageRequirement;
+                removeAgeRequirement = true;
+            }
+        }
         updateData.updatedAt = new Date();
-        const result = await getJobsCollection().findOneAndUpdate({ _id: new ObjectId(req.params.id) }, { $set: updateData }, { returnDocument: "after" });
+        const result = await getJobsCollection().findOneAndUpdate({ _id: new ObjectId(req.params.id) }, { $set: updateData, ...(removeAgeRequirement ? { $unset: { ageRequirement: "" } } : {}) }, { returnDocument: "after" });
         if (!result) {
             res.status(404).json({ error: "Job not found" });
             return;
@@ -277,12 +310,12 @@ app.delete("/api/careers/:id", requireAuth, requireAdmin, async (req, res) => {
 // ---- Applications ----
 app.post("/api/applications", requireAuth, async (req, res) => {
     try {
-        const { jobId, applicantName, email, phone, resumeUrl, coverLetter } = req.body;
+        const { jobId, applicantName, email, phone, resumeUrl, coverLetter, age } = req.body;
         if (req.user.role === "admin") {
             res.status(403).json({ error: "Admins cannot apply to jobs" });
             return;
         }
-        if (!jobId || !applicantName || !email || !phone || !resumeUrl) {
+        if (!jobId || !applicantName || !email || !phone || !resumeUrl || age == null) {
             res.status(400).json({ error: "Missing required fields" });
             return;
         }
@@ -294,6 +327,18 @@ app.post("/api/applications", requireAuth, async (req, res) => {
         if (!job) {
             res.status(404).json({ error: "Job not found" });
             return;
+        }
+        const applicantAge = Number(age);
+        if (!Number.isInteger(applicantAge) || applicantAge <= 0) {
+            res.status(400).json({ error: "Please provide a valid positive whole-number age." });
+            return;
+        }
+        if (job.ageRequirement) {
+            const { minAge, maxAge } = job.ageRequirement;
+            if (applicantAge < minAge || applicantAge > maxAge) {
+                res.status(422).json({ error: `This position is open to applicants aged ${minAge}–${maxAge} years. Your age does not meet this requirement.` });
+                return;
+            }
         }
         // @ts-ignore
         const userId = req.user.id;
@@ -316,6 +361,7 @@ app.post("/api/applications", requireAuth, async (req, res) => {
             applicantName,
             email,
             phone,
+            age: applicantAge,
             resumeUrl,
             coverLetter,
             status: "pending",

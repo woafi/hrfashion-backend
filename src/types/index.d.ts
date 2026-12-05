@@ -23,6 +23,10 @@ export interface Job {
     type: "full-time" | "part-time" | "internship" | "contract";
     description: string;
     requirements: string[];
+    ageRequirement?: {
+        minAge: number;
+        maxAge: number;
+    };
     status: "open" | "closed";
     postedBy: string;
     createdAt: Date;
@@ -35,6 +39,7 @@ export interface Application {
     applicantName: string;
     email: string;
     phone: string;
+    age: number;
     resumeUrl: string;
     resumeText?: string;
     coverLetter: string;
